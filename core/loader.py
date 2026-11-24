@@ -1,0 +1,351 @@
+"""F01: XES event log import, validation, deterministic ordering, and case indexing."""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+from datetime import datetime
+from typing import Callable
+
+import numpy as np
+import pandas as pd
+import pm4py
+
+from core.models import EventLogData, ValidationInfo
+
+REQUIRED_COLUMNS = ("case:concept:name", "concept:name", "time:timestamp")
+ORDERING_POLICY = (
+    "Urutan trace: time:timestamp (UTC); tie-break posisi asli di XES."
+)
+
+ProgressCallback = Callable[[int, str], None]
+CancelCheck = Callable[[], bool]
+
+
+class EventLogLoadError(Exception):
+    """Raised when an XES file cannot be read or fails required attribute validation."""
+
+
+class LoadCancelledError(Exception):
+    """Raised when the user cancels a running load or analysis operation."""
+
+
+def _is_empty_resource(series: pd.Series) -> pd.Series:
+    """Return boolean mask where resource is missing, NaN, or blank string."""
+    if series.empty:
+        return pd.Series(dtype=bool)
+    is_na = series.isna()
+    as_str = series.astype(str).str.strip().str.lower()
+    is_blank = as_str.isin({"", "nan", "none", "null", "<na>"})
+    return is_na | is_blank
+
+
+def validate_dataframe(df: pd.DataFrame) -> ValidationInfo:
+    """Inspect and validate required and optional XES attributes."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if df is None or not isinstance(df, pd.DataFrame) or len(df) == 0:
+        errors.append("File XES tidak berisi event (kosong).")
+        return ValidationInfo(
+            has_case_id=False,
+            has_activity=False,
+            has_timestamp=False,
+            has_lifecycle=False,
+            errors=errors,
+        )
+
+    cols = set(df.columns)
+    has_case_id = "case:concept:name" in cols
+    has_activity = "concept:name" in cols
+    has_timestamp = "time:timestamp" in cols
+
+    if not has_case_id:
+        errors.append("Atribut wajib 'case:concept:name' (Case ID) tidak ditemukan.")
+    if not has_activity:
+        errors.append("Atribut wajib 'concept:name' (Activity) tidak ditemukan.")
+    if not has_timestamp:
+        errors.append("Atribut wajib 'time:timestamp' (Timestamp) tidak ditemukan.")
+
+    has_lifecycle = "lifecycle:transition" in cols
+    lifecycle_values: list[str] = []
+    if has_lifecycle:
+        lc_clean = (
+            df["lifecycle:transition"]
+            .dropna()
+            .astype(str)
+            .str.strip()
+        )
+        lifecycle_values = sorted(v for v in lc_clean.unique().tolist() if v)
+    else:
+        warnings.append(
+            "Atribut 'lifecycle:transition' tidak tersedia. "
+            "Analisis 11.15 dan 11.18 membutuhkan informasi lifecycle complete."
+        )
+
+    has_resource = "org:resource" in cols
+    resource_count = 0
+    missing_resource_events = 0
+    if has_resource:
+        empty_mask = _is_empty_resource(df["org:resource"])
+        missing_resource_events = int(empty_mask.sum())
+        valid_res = df.loc[~empty_mask, "org:resource"].astype(str).str.strip()
+        resource_count = int(valid_res.nunique())
+    else:
+        warnings.append(
+            "Atribut 'org:resource' tidak tersedia. "
+            "Analisis 11.18 (same resource) tidak dapat mengidentifikasi resource."
+        )
+
+    all_attributes: list[tuple[str, str, int]] = []
+    for col in df.columns:
+        if col.startswith("_"):
+            continue
+        non_null = int(df[col].notna().sum())
+        all_attributes.append((str(col), str(df[col].dtype), non_null))
+
+    return ValidationInfo(
+        has_case_id=has_case_id,
+        has_activity=has_activity,
+        has_timestamp=has_timestamp,
+        has_lifecycle=has_lifecycle,
+        lifecycle_values=lifecycle_values,
+        has_resource=has_resource,
+        resource_count=resource_count,
+        missing_resource_events=missing_resource_events,
+        all_attributes=all_attributes,
+        errors=errors,
+        warnings=warnings,
+    )
+
+
+def prepare_log_data(
+    df: pd.DataFrame,
+    file_path: str,
+    load_seconds: float,
+    progress_cb: ProgressCallback | None = None,
+    cancel_check: CancelCheck | None = None,
+    copy_df: bool = True,
+) -> EventLogData:
+    """Validate, stably sort, and build fast per-case indices for an event log DataFrame."""
+    if cancel_check and cancel_check():
+        raise LoadCancelledError("Proses dibatalkan oleh pengguna.")
+
+    if progress_cb:
+        progress_cb(65, "Memvalidasi atribut event log…")
+
+    validation = validate_dataframe(df)
+    if not validation.is_valid:
+        raise EventLogLoadError("\n".join(validation.errors))
+
+    work_df = df.copy() if copy_df else df
+    n_rows = len(work_df)
+    work_df["_orig_idx"] = np.arange(n_rows, dtype=np.int64)
+
+    # Normalize core columns only when needed
+    if work_df["case:concept:name"].dtype != object and not pd.api.types.is_string_dtype(
+        work_df["case:concept:name"].dtype
+    ):
+        work_df["case:concept:name"] = work_df["case:concept:name"].astype(str)
+    if work_df["concept:name"].dtype != object and not pd.api.types.is_string_dtype(
+        work_df["concept:name"].dtype
+    ):
+        work_df["concept:name"] = work_df["concept:name"].astype(str)
+
+    if progress_cb:
+        progress_cb(72, "Menyeragamkan timestamp dan urutan event…")
+
+    ts_col = work_df["time:timestamp"]
+    if isinstance(ts_col.dtype, pd.DatetimeTZDtype) and str(ts_col.dt.tz) == "UTC":
+        ts = ts_col
+    else:
+        ts = pd.to_datetime(ts_col, utc=True, errors="coerce")
+
+    invalid_ts = int(ts.isna().sum())
+    if invalid_ts == n_rows:
+        raise EventLogLoadError(
+            "Semua nilai 'time:timestamp' tidak valid dan tidak dapat dibaca sebagai tanggal/waktu."
+        )
+    if invalid_ts > 0:
+        validation.warnings.append(
+            f"Ditemukan {invalid_ts} event dengan timestamp tidak valid; event tersebut diabaikan."
+        )
+        valid_mask = ts.notna()
+        work_df = work_df.loc[valid_mask].reset_index(drop=True)
+        ts = ts.loc[valid_mask].reset_index(drop=True)
+        n_rows = len(work_df)
+
+    # Always normalize timestamp unit to nanoseconds (datetime64[ns, UTC]) so PM4Py
+    # duration routines match pandas 3.x (which otherwise defaults to microseconds).
+    if hasattr(ts.dt, "as_unit"):
+        ts = ts.dt.as_unit("ns")
+    work_df["time:timestamp"] = ts
+
+    if cancel_check and cancel_check():
+        raise LoadCancelledError("Proses dibatalkan oleh pengguna.")
+
+    # Fast O(N) check: are cases already contiguous and timestamps non-decreasing within each case?
+    case_ids_arr = work_df["case:concept:name"].to_numpy()
+    ts_ns = ts.astype("int64").to_numpy()
+    same_case = case_ids_arr[1:] == case_ids_arr[:-1]
+    change_idx = np.flatnonzero(~same_case) + 1
+    num_blocks = len(change_idx) + 1
+    num_unique_cases = int(work_df["case:concept:name"].nunique())
+
+    is_contiguous = num_blocks == num_unique_cases
+    is_mono_within_case = bool(np.all(ts_ns[1:][same_case] >= ts_ns[:-1][same_case]))
+
+    if not (is_contiguous and is_mono_within_case):
+        first_case_pos = (
+            work_df.groupby("case:concept:name", sort=False)["_orig_idx"].transform("min")
+        )
+        work_df["_case_order"] = first_case_pos
+        work_df = work_df.sort_values(
+            by=["_case_order", "case:concept:name", "time:timestamp", "_orig_idx"],
+            kind="mergesort",
+        ).reset_index(drop=True)
+        work_df = work_df.drop(columns=["_case_order"])
+        case_ids_arr = work_df["case:concept:name"].to_numpy()
+        change_idx = np.flatnonzero(case_ids_arr[1:] != case_ids_arr[:-1]) + 1
+
+    starts = np.concatenate(([0], change_idx))
+    ends = np.concatenate((change_idx, [len(work_df)]))
+    event_counts = (ends - starts).astype(np.int64)
+
+    # Vectorized 0-based position of each event inside its case trace (O(N), ~0.01s for 1.2M rows)
+    work_df["_pos_in_case"] = np.arange(len(work_df), dtype=np.int64) - np.repeat(
+        starts, event_counts
+    )
+
+    if progress_cb:
+        progress_cb(85, "Menghitung indeks dan durasi per case…")
+
+    if cancel_check and cancel_check():
+        raise LoadCancelledError("Proses dibatalkan oleh pengguna.")
+
+    case_id_list = case_ids_arr[starts].tolist()
+    case_slices: dict[str, tuple[int, int]] = {
+        str(cid): (int(s), int(e)) for cid, s, e in zip(case_id_list, starts, ends)
+    }
+
+    # Vectorized per-case duration & endpoint summary (exact trace min/max timestamps)
+    ts_series = work_df["time:timestamp"]
+    act_arr = work_df["concept:name"].to_numpy()
+
+    start_times = ts_series.iloc[starts].reset_index(drop=True)
+    end_times = ts_series.iloc[ends - 1].reset_index(drop=True)
+    duration_seconds = (end_times - start_times).dt.total_seconds().to_numpy(dtype=np.float64)
+    last_activities = act_arr[ends - 1]
+
+    duration_days_arr = duration_seconds / 86400.0
+    case_id_strs = [str(c) for c in case_id_list]
+    case_durations_df = pd.DataFrame(
+        {
+            "case_id": case_id_strs,
+            "event_count": event_counts,
+            "start_time": start_times,
+            "end_time": end_times,
+            "duration_seconds": duration_seconds,
+            "duration_days": duration_days_arr,
+            "duration_hours": duration_seconds / 3600.0,
+            "last_activity": last_activities,
+        }
+    )
+
+    case_meta: dict[str, tuple[int, pd.Timestamp, pd.Timestamp, float]] = {
+        cid: (int(cnt), st, en, float(dd))
+        for cid, cnt, st, en, dd in zip(
+            case_id_strs, event_counts, start_times, end_times, duration_days_arr
+        )
+    }
+
+    file_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+    file_name = os.path.basename(file_path) if file_path else "synthetic.xes"
+
+    if progress_cb:
+        progress_cb(100, "Event log siap dianalisis.")
+
+    return EventLogData(
+        file_path=file_path,
+        file_name=file_name,
+        file_size_bytes=file_size,
+        load_seconds=load_seconds,
+        df=work_df,
+        case_durations_df=case_durations_df,
+        case_slices=case_slices,
+        case_meta=case_meta,
+        total_cases=len(case_id_strs),
+        total_events=len(work_df),
+        validation=validation,
+        ordering_policy=ORDERING_POLICY,
+        loaded_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    )
+
+
+def load_xes_file(
+    file_path: str,
+    progress_cb: ProgressCallback | None = None,
+    cancel_check: CancelCheck | None = None,
+) -> EventLogData:
+    """Import an XES or XES.GZ file using PM4Py (r4pm-accelerated when available)."""
+    if not file_path or not os.path.isfile(file_path):
+        raise EventLogLoadError(f"File tidak ditemukan: {file_path}")
+
+    lower = file_path.lower()
+    if not (lower.endswith(".xes") or lower.endswith(".xes.gz")):
+        raise EventLogLoadError(
+            "Format file tidak didukung. Pilih file berekstensi .xes atau .xes.gz."
+        )
+
+    if progress_cb:
+        progress_cb(15, f"Membaca file XES dengan PM4Py ({os.path.basename(file_path)})…")
+
+    # Ensure stdout/stderr are writable even if invoked under pythonw.exe without a console
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+    t0 = time.perf_counter()
+    try:
+        # Use PM4Py's fast default backend (r4pm if installed), falling back to iterparse if needed
+        try:
+            df = pm4py.read_xes(
+                file_path,
+                return_legacy_log_object=False,
+                show_progress_bar=False,
+            )
+        except TypeError:
+            df = pm4py.read_xes(file_path, return_legacy_log_object=False)
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        # Clean fallback attempt via pure-Python iterparse in case r4pm rejects a non-standard file
+        try:
+            df = pm4py.read_xes(
+                file_path,
+                variant="iterparse",
+                return_legacy_log_object=False,
+                show_progress_bar=False,
+            )
+        except BaseException as exc2:
+            if isinstance(exc2, (KeyboardInterrupt, SystemExit)):
+                raise
+            raise EventLogLoadError(
+                f"Gagal membaca file XES (file mungkin rusak atau tidak sesuai standar XES).\nDetail: {exc2}"
+            ) from exc2
+
+    if cancel_check and cancel_check():
+        raise LoadCancelledError("Proses dibatalkan oleh pengguna.")
+
+    log_data = prepare_log_data(
+        df=df,
+        file_path=file_path,
+        load_seconds=0.0,
+        progress_cb=progress_cb,
+        cancel_check=cancel_check,
+        copy_df=False,
+    )
+    log_data.load_seconds = time.perf_counter() - t0
+    return log_data

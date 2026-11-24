@@ -1,0 +1,21 @@
+# Virtual environment & Python cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local artifacts / non-repo files (excluded per request)
+PROMPT_REDESAIN_UI.md
+hasil_ekspor/
+
+# Large external datasets (keep tests/synthetic_edge_cases.xes tracked)
+*.xes.gz
+BPI Challenge*.xes
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
