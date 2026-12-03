@@ -1,4 +1,4 @@
-"""Data models for the BPIC17 Event Log Analyzer."""
+"""Data models for the Process Mining Analyzer (Tahap 1 & Tahap 2)."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ class ValidationInfo:
 
 @dataclass
 class EventLogData:
-    """Loaded and indexed event log ready for fast, consistent case-level analysis."""
+    """Loaded and indexed event log ready for fast, consistent case-level analysis & discovery."""
 
     file_path: str
     file_name: str
@@ -55,10 +55,26 @@ class EventLogData:
         start, end = bounds
         return self.df.iloc[start:end]
 
+    def get_clean_pm4py_df(self, max_cases: int | None = None) -> pd.DataFrame:
+        """Return a clean DataFrame without internal helper columns, optionally limited to first N cases."""
+        cols = [c for c in self.df.columns if not c.startswith("_")]
+        if max_cases is None or max_cases <= 0 or max_cases >= self.total_cases:
+            return self.df[cols].copy()
+        selected_ids = self.case_durations_df["case_id"].iloc[:max_cases].tolist()
+        selected_set = set(selected_ids)
+        return self.df.loc[self.df["case:concept:name"].isin(selected_set), cols].copy()
+
+    def get_unique_activities(self) -> list[str]:
+        """Return sorted unique activity names present in the loaded event log."""
+        if self.df.empty:
+            return []
+        vals = self.df["concept:name"].dropna().astype(str).unique().tolist()
+        return sorted(vals)
+
 
 @dataclass
 class OverviewStats:
-    """Basic event log statistics (F02)."""
+    """Basic event log statistics (F02 / F08)."""
 
     total_cases: int
     total_events: int
@@ -75,7 +91,7 @@ class OverviewStats:
 
 @dataclass
 class AnalysisResult:
-    """Unified output structure for every exercise analysis (11.7 A-E, 11.15, 11.18, 11.22)."""
+    """Unified output structure for filter & exercise analyses."""
 
     code: str
     group: str
@@ -95,6 +111,75 @@ class AnalysisResult:
     evidence_df: pd.DataFrame
     extra_notes: str = ""
     elapsed_seconds: float = 0.0
+    filter_type: str = ""
+
+
+@dataclass
+class MetricValue:
+    """Single evaluated metric value with explicit N/A failure tracking (never substitutes 0)."""
+
+    name: str
+    value: float | None = None
+    status: str = "N/A"  # "OK", "N/A"
+    display: str = "N/A"
+    detail: str = ""
+    error: str = ""
+    elapsed_seconds: float = 0.0
+
+
+@dataclass
+class SoundnessResult:
+    """Result of pm4py.check_soundness(net, im, fm) with explicit Sound / Not Sound / N/A status."""
+
+    status: str = "N/A"  # "Sound", "Not Sound", "N/A"
+    is_sound: bool | None = None
+    diagnostics: list[str] = field(default_factory=list)
+    reason: str = ""
+    elapsed_seconds: float = 0.0
+    timed_out: bool = False
+
+
+@dataclass
+class DiscoveryResult:
+    """Result of process discovery (F09) for a single model (Alpha Miner or Inductive Miner)."""
+
+    algorithm_key: str  # "alpha" or "inductive"
+    algorithm_name: str  # "Alpha Miner" or "Inductive Miner"
+    parameters: dict[str, Any]
+    pm4py_version: str
+    log_file_name: str
+    subset_label: str  # "Seluruh log" or "Subset (N case pertama)"
+    evaluated_cases: int
+    evaluated_events: int
+    evaluated_activities: int
+    discovery_seconds: float  # Strictly discovery time (excluding import & render)
+    net: Any  # pm4py PetriNet
+    initial_marking: Any  # pm4py Marking
+    final_marking: Any  # pm4py Marking
+    place_count: int
+    transition_count: int
+    visible_transition_count: int
+    silent_transition_count: int
+    arc_count: int
+    initial_marking_text: str
+    final_marking_text: str
+    created_at: str
+    max_cases: int | None = None
+
+
+@dataclass
+class EvaluationResult:
+    """Result of correctness (F11) and 4 quality dimensions (F12) for a discovered Petri net."""
+
+    discovery: DiscoveryResult
+    soundness: SoundnessResult
+    fitness: MetricValue
+    precision: MetricValue
+    generalization: MetricValue
+    simplicity: MetricValue
+    total_eval_seconds: float = 0.0
+    pm4py_version: str = ""
+    evaluated_at: str = ""
 
 
 def format_int_id(value: int) -> str:

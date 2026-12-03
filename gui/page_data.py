@@ -201,6 +201,7 @@ class DataPage(QWidget):
                 ("load_time", "Dibaca dalam"),
                 ("cases", "Jumlah case"),
                 ("events", "Jumlah event"),
+                ("activities", "Jumlah aktivitas"),
             ]
         ):
             k_lbl = QLabel(caption)
@@ -312,6 +313,7 @@ class DataPage(QWidget):
         self._meta_labels["load_time"].setText(f"{format_float_id(log.load_seconds, 2)} detik")
         self._meta_labels["cases"].setText(format_int_id(log.total_cases))
         self._meta_labels["events"].setText(format_int_id(log.total_events))
+        self._meta_labels["activities"].setText(format_int_id(len(log.get_unique_activities())))
 
         v = log.validation
         ok_mark = f"<span style='color:{COLORS['success']};font-weight:600'>✓</span>"

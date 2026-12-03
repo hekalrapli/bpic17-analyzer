@@ -222,6 +222,7 @@ class KasusPage(QWidget):
         self.cmb_source.blockSignals(True)
         self.cmb_source.clear()
         self.cmb_source.addItem("Semua case", "ALL")
+        seen: set[str] = set()
         for code in QUESTION_ORDER:
             if code in self._results:
                 meta = QUESTION_META[code]
@@ -229,6 +230,12 @@ class KasusPage(QWidget):
                 self.cmb_source.addItem(
                     f"{code} — {meta['short']} ({format_int_id(cnt)})", code
                 )
+                seen.add(code)
+        for code, res in self._results.items():
+            if code in seen:
+                continue
+            cnt = len(res.cases_df)
+            self.cmb_source.addItem(f"{res.short_label} ({format_int_id(cnt)})", code)
         target_idx = 0
         if select_key:
             found = self.cmb_source.findData(select_key)

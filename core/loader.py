@@ -80,8 +80,7 @@ def validate_dataframe(df: pd.DataFrame) -> ValidationInfo:
         lifecycle_values = sorted(v for v in lc_clean.unique().tolist() if v)
     else:
         warnings.append(
-            "Atribut 'lifecycle:transition' tidak tersedia. "
-            "Analisis 11.15 dan 11.18 membutuhkan informasi lifecycle complete."
+            "Atribut 'lifecycle:transition' tidak tersedia; filter berbasis status lifecycle (complete) tidak aktif."
         )
 
     has_resource = "org:resource" in cols
@@ -94,8 +93,7 @@ def validate_dataframe(df: pd.DataFrame) -> ValidationInfo:
         resource_count = int(valid_res.nunique())
     else:
         warnings.append(
-            "Atribut 'org:resource' tidak tersedia. "
-            "Analisis 11.18 (same resource) tidak dapat mengidentifikasi resource."
+            "Atribut 'org:resource' tidak tersedia; filter berbasis resource tidak dapat mengidentifikasi resource."
         )
 
     all_attributes: list[tuple[str, str, int]] = []

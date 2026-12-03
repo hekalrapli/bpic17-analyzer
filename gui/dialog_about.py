@@ -1,10 +1,11 @@
-"""About dialog showing exact Python, PM4Py, pandas, and PySide6 versions for reproducibility."""
+"""About dialog showing exact Python, PM4Py, pandas, networkx, and PySide6 versions for reproducibility."""
 
 from __future__ import annotations
 
 import platform
 import sys
 
+import networkx as nx
 import numpy as np
 import pandas as pd
 import pm4py
@@ -12,27 +13,29 @@ import PySide6
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFrame, QGridLayout, QLabel, QVBoxLayout
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "2.0.0"
 
 
 class AboutDialog(QDialog):
-    """Dialog Tentang (syarat 7.1: tampilkan versi Python, PM4Py, dan dependency utama)."""
+    """Dialog Tentang (tampilkan versi Python, PM4Py, dan dependency utama untuk reproduktibilitas)."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Tentang BPIC17 Analyzer")
-        self.setFixedWidth(480)
+        self.setWindowTitle("Tentang Process Mining Analyzer")
+        self.setFixedWidth(500)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 24, 24, 20)
         lay.setSpacing(14)
 
-        title = QLabel("BPIC17 Event Log Analyzer")
+        title = QLabel("Process Mining Analyzer")
         title.setProperty("role", "pageTitle")
         lay.addWidget(title)
 
         desc = QLabel(
-            "Analisis event log BPIC17 (Exercise 11.7 A–E, 11.15, 11.18, 11.22) dengan Python & PM4Py."
+            "Aplikasi desktop general-purpose berbasis Python & PM4Py untuk analisis event log XES "
+            "(BPIC17, Sepsis Cases, dll.), pemfilteran dinamis, process discovery (Alpha & Inductive Miner), "
+            "pemeriksaan soundness, serta evaluasi kualitas model."
         )
         desc.setWordWrap(True)
         desc.setProperty("role", "pageDesc")
@@ -58,6 +61,7 @@ class AboutDialog(QDialog):
             ("PM4Py", getattr(pm4py, "__version__", "unknown")),
             ("Pandas", pd.__version__),
             ("NumPy", np.__version__),
+            ("NetworkX", nx.__version__),
             ("PySide6 (Qt)", PySide6.__version__),
             ("Sistem Operasi", f"{platform.system()} {platform.release()}"),
         ]
@@ -72,7 +76,7 @@ class AboutDialog(QDialog):
         ec_lay.addLayout(grid)
         lay.addWidget(env_card)
 
-        team = QLabel("Proyek Tahap 1 — Process Mining (BPIC17)")
+        team = QLabel("Proyek Tahap 1 & Tahap 2 — Process Mining (PM4Py)")
         team.setProperty("role", "muted")
         team.setWordWrap(True)
         lay.addWidget(team)

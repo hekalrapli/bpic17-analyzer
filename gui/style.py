@@ -288,7 +288,7 @@ QPushButton[segment="left"]:checked, QPushButton[segment="right"]:checked {{
 }}
 
 /* Inputs */
-QLineEdit, QComboBox, QSpinBox {{
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background-color: {c['bg_subtle']};
     border: 1px solid transparent;
     border-radius: 8px;
@@ -299,13 +299,36 @@ QLineEdit, QComboBox, QSpinBox {{
     color: {c['text_primary']};
 }}
 
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 1px solid {c['border_strong']};
     background-color: {c['bg_shell']};
 }}
 
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
     color: {c['text_muted']};
+}}
+
+QMenu {{
+    background-color: {c['bg_shell']};
+    border: 1px solid {c['border_strong']};
+    border-radius: 8px;
+    padding: 4px;
+}}
+
+QMenu::item {{
+    padding: 7px 14px;
+    border-radius: 6px;
+    color: {c['text_primary']};
+}}
+
+QMenu::item:selected {{
+    background-color: {c['bg_hover']};
+}}
+
+QMenu::separator {{
+    height: 1px;
+    background: {c['border']};
+    margin: 4px 8px;
 }}
 
 QComboBox::drop-down {{
@@ -360,6 +383,12 @@ QLabel[role="sectionTitle"] {{
     font-size: 13px;
     font-weight: 600;
     color: {c['text_primary']};
+}}
+
+QLabel[role="statTitle"] {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {c['text_secondary']};
 }}
 
 QLabel[role="muted"] {{

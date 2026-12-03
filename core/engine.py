@@ -1,8 +1,8 @@
-"""Unified analysis orchestrator with caching, per-exercise re-run, and exploration support."""
+"""Unified analysis orchestrator supporting general-purpose filters, Stage 1 presets, and Stage 2 discovery."""
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
 
 from core.analyzer_11_7 import (
     DEFAULT_ACCEPTED,
@@ -26,8 +26,15 @@ from core.analyzer_11_22 import (
     DEFAULT_SECOND_ACT,
     analyze_11_22,
 )
+from core.generic_filter import execute_generic_filter
 from core.loader import CancelCheck, LoadCancelledError, ProgressCallback
-from core.models import AnalysisResult, EventLogData, OverviewStats
+from core.models import (
+    AnalysisResult,
+    DiscoveryResult,
+    EvaluationResult,
+    EventLogData,
+    OverviewStats,
+)
 from core.overview import compute_overview
 
 QUESTION_ORDER: list[str] = [
@@ -54,7 +61,7 @@ QUESTION_META: dict[str, dict[str, str]] = {
 
 
 def get_default_parameters(code: str) -> dict[str, Any]:
-    """Return canonical default parameters for each exercise."""
+    """Return canonical default parameters for each Tahap 1 BPIC17 preset."""
     if code == "11.7 C":
         return {"activity": DEFAULT_ACCEPTED}
     if code == "11.7 D":
@@ -76,46 +83,82 @@ def get_default_parameters(code: str) -> dict[str, Any]:
 
 
 class AnalysisEngine:
-    """Holds active EventLogData, overview stats, and cached exercise results."""
+    """Holds active EventLogData, overview stats, filter results, and Stage 2 discovery/evaluation."""
 
     def __init__(self) -> None:
         self.log: EventLogData | None = None
         self.overview: OverviewStats | None = None
         self.results: dict[str, AnalysisResult] = {}
+        self.active_discovery: DiscoveryResult | None = None
+        self.active_evaluation: EvaluationResult | None = None
 
     def set_log(
         self, log: EventLogData, precomputed_overview: OverviewStats | None = None
     ) -> OverviewStats:
-        """Bind a newly loaded log, clear prior results, and attach/compute overview."""
+        """Bind a newly loaded log, clear all prior results/models, and compute overview."""
         self.log = log
         self.results.clear()
+        self.active_discovery = None
+        self.active_evaluation = None
         self.overview = precomputed_overview if precomputed_overview is not None else compute_overview(log)
         return self.overview
 
     def clear_results(self) -> None:
-        """Reset all computed exercise results without unloading the XES file."""
+        """Reset all computed filter results without unloading the XES file."""
         self.results.clear()
+
+    def clear_discovery(self) -> None:
+        """Clear active process discovery model and evaluation metrics."""
+        self.active_discovery = None
+        self.active_evaluation = None
+
+    def set_discovery(self, discovery: DiscoveryResult | None) -> None:
+        """Set newly discovered model and invalidate any stale evaluation metrics."""
+        self.active_discovery = discovery
+        self.active_evaluation = None
+
+    def set_evaluation(self, evaluation: EvaluationResult | None) -> None:
+        """Store evaluation metrics for the active discovery model."""
+        self.active_evaluation = evaluation
+
+    def run_filter(
+        self,
+        filter_type: str,
+        params: dict[str, Any] | None = None,
+        code: str | None = None,
+    ) -> AnalysisResult:
+        """Run a general-purpose filter dynamically on any loaded XES event log."""
+        if self.log is None:
+            raise RuntimeError("Belum ada event log yang dimuat.")
+        res = execute_generic_filter(self.log, filter_type=filter_type, params=params, code=code)
+        self.results[res.code] = res
+        return res
 
     def run_question(
         self,
         code: str,
         params: dict[str, Any] | None = None,
     ) -> AnalysisResult:
-        """Run a single exercise analysis dynamically on the active log."""
+        """Run a Tahap 1 BPIC17 preset analysis dynamically on the active log."""
         if self.log is None:
             raise RuntimeError("Belum ada event log yang dimuat.")
 
         p = params or {}
         if code == "11.7 A":
             res = analyze_11_7_a(self.log)
+            res.filter_type = "overview_count"
         elif code == "11.7 B":
             res = analyze_11_7_b(self.log)
+            res.filter_type = "overview_cycle_time"
         elif code == "11.7 C":
             res = analyze_11_7_c(self.log, activity=p.get("activity"))
+            res.filter_type = "contains"
         elif code == "11.7 D":
             res = analyze_11_7_d(self.log, activity=p.get("activity"))
+            res.filter_type = "contains"
         elif code == "11.7 E":
             res = analyze_11_7_e(self.log, activity=p.get("activity"))
+            res.filter_type = "endpoint_end"
         elif code == "11.15":
             res = analyze_11_15(
                 self.log,
@@ -123,6 +166,7 @@ class AnalysisEngine:
                 lifecycle=p.get("lifecycle", DEFAULT_LIFECYCLE),
                 min_occurrences=p.get("min_occurrences", DEFAULT_MIN_OCCURRENCES),
             )
+            res.filter_type = "rework"
         elif code == "11.18":
             res = analyze_11_18(
                 self.log,
@@ -130,12 +174,14 @@ class AnalysisEngine:
                 lifecycle=p.get("lifecycle", DEFAULT_LIFECYCLE),
                 min_occurrences=p.get("min_occurrences", DEFAULT_MIN_OCCURRENCES),
             )
+            res.filter_type = "same_resource"
         elif code == "11.22":
             res = analyze_11_22(
                 self.log,
                 first_activity=p.get("first_activity"),
                 second_activity=p.get("second_activity"),
             )
+            res.filter_type = "eventually_follows"
         else:
             raise ValueError(f"Kode soal tidak dikenal: {code}")
 
@@ -147,7 +193,7 @@ class AnalysisEngine:
         progress_cb: ProgressCallback | None = None,
         cancel_check: CancelCheck | None = None,
     ) -> dict[str, AnalysisResult]:
-        """Run all 8 mandatory questions sequentially with default parameters."""
+        """Run all 8 Tahap 1 BPIC17 presets sequentially with default parameters."""
         if self.log is None:
             raise RuntimeError("Belum ada event log yang dimuat.")
 
@@ -158,9 +204,9 @@ class AnalysisEngine:
                 raise LoadCancelledError("Analisis dibatalkan oleh pengguna.")
             if progress_cb:
                 pct = int((idx / total) * 100)
-                progress_cb(pct, f"Menghitung {code}…")
+                progress_cb(pct, f"Menghitung preset {code}…")
             out[code] = self.run_question(code)
 
         if progress_cb:
-            progress_cb(100, "Seluruh analisis selesai.")
+            progress_cb(100, "Seluruh preset selesai.")
         return out
